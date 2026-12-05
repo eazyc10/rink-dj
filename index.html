@@ -277,7 +277,7 @@ const I={
 };
 
 /* ---------- config ---------- */
-const mkCat=(name,color,mode,cont,auto,songs=[])=>({id:uid(),name,color,mode,cont,auto,songs,ptr:0,bag:[]});
+const mkCat=(name,color,mode,cont,auto,songs=[])=>({id:uid(),name,color,mode,cont,auto,toggle:name==='Stoppage',songs,ptr:0,bag:[]});
 const freshCfg=()=>({clientId:'',fade:2,standby:null,device:null,wake:true,cats:[
  mkCat('Goal',COLORS[0],'order',false,0),mkCat('Stoppage',COLORS[1],'shuffle',false,0),
  mkCat('Intermission',COLORS[2],'shuffle',true,0),mkCat('Penalty',COLORS[3],'shuffle',false,20),
@@ -318,7 +318,7 @@ async function demoApi(m,p,b){
 
 /* ---------- state ---------- */
 let DEMO=false,S=null,tok=null,EDIT=false;
-function loadCfg(){S=LS.get(DEMO?'rinkdj.demo':'rinkdj.cfg',null)||(DEMO?demoCfg():freshCfg());if(!Array.isArray(S.cats))S.cats=[]}
+function loadCfg(){S=LS.get(DEMO?'rinkdj.demo':'rinkdj.cfg',null)||(DEMO?demoCfg():freshCfg());if(!Array.isArray(S.cats))S.cats=[];for(const c of S.cats)if(!('toggle' in c))c.toggle=c.name==='Stoppage'}
 const save=()=>LS.set(DEMO?'rinkdj.demo':'rinkdj.cfg',S);
 
 /* ---------- Spotify auth (PKCE, no server needed) ---------- */
@@ -416,8 +416,11 @@ async function startPlayback(uris,pos,meta){
 function ensureBag(c){const n=c.songs.length;c.bag=(c.bag||[]).filter(i=>i<n);if(!c.bag.length&&n){const b=[...Array(n).keys()];for(let k=n-1;k>0;k--){const j=Math.random()*(k+1)|0;[b[k],b[j]]=[b[j],b[k]]}if(n>1&&b[0]===c.last)b.push(b.shift());c.bag=b}}
 function peek(c){const n=c.songs.length;if(!n)return null;if(c.mode==='order')return (c.ptr||0)%n;ensureBag(c);return c.bag[0]}
 function take(c){const i=peek(c);if(c.mode==='order')c.ptr=i+1;else c.bag.shift();c.last=i;return i}
+/* Is this cue's song audibly playing right now? (Local clock, so a song that just ended counts as stopped.) */
+const playingCat=c=>!!(now&&!now.standby&&now.catId===c.id&&(!now.dur||now.startMs+Date.now()-now.t0<now.dur));
 async function fire(ci,si){
  const c=S.cats[ci];if(!c)return;
+ if(si==null&&c.toggle&&playingCat(c))return stop();
  if(!c.songs.length){openCat(ci,true);return toast('Add songs to '+c.name+' first.')}
  let i;
  if(si==null)i=take(c);
@@ -505,7 +508,7 @@ function renderNow(){
 }
 function tile(c,i){
  const n=c.songs.length,nx=peek(c),s=nx!=null?c.songs[nx]:null,on=now&&!now.standby&&now.catId===c.id;
- const sub=EDIT?'Tap to edit':s?`Next: ${esc(s.name)}${s.start?' from '+fmt(s.start):''}`:'No songs yet';
+ const sub=EDIT?'Tap to edit':s?`${c.toggle&&on?'Tap to stop · ':''}Next: ${esc(s.name)}${s.start?' from '+fmt(s.start):''}`:'No songs yet';
  return `<div class="tile${on?' on':''}${n?'':' empty'}" style="--c:${esc(c.color)}"><button class="fire" data-fire="${i}"><span class="key">${i+1}</span><span class="tname">${esc(c.name)}</span><span class="tnext">${sub}</span></button><button class="list" data-list="${i}" aria-label="${esc(c.name)} songs">${I.list}<span>${n}</span></button></div>`;
 }
 function renderGrid(){
@@ -536,6 +539,7 @@ function openCat(ci,edit){
   <div class="fld"><span>Colour</span><div class="sw">${COLORS.map(x=>`<button data-a="color" data-v="${x}" style="--c:${x}" class="${x===c.color?'sel':''}" aria-label="Colour ${x}"></button>`).join('')}</div></div>
   <div class="fld"><span>Song order</span><div class="seg"><button data-a="mode" data-v="shuffle" class="${c.mode!=='order'?'sel':''}">Shuffle, no repeats</button><button data-a="mode" data-v="order" class="${c.mode==='order'?'sel':''}">In order</button></div></div>
   <label class="chk"><input type="checkbox" data-f="cont" ${c.cont?'checked':''}><span>Keep playing<small>When a song ends, roll into the rest of the list. Good for intermission and warm-up.</small></span></label>
+  <label class="chk"><input type="checkbox" data-f="toggle" ${c.toggle?'checked':''}><span>Tap again to stop<small>While this cue is playing, tapping it stops the music (with your fade). The next tap plays the next song. Good for stoppages.</small></span></label>
   <div class="fld"><span>Auto-stop</span><span class="inl"><input data-f="auto" type="number" min="0" max="600" inputmode="numeric" value="${c.auto||0}"> seconds<small>0 means play until you hit Stop.</small></span></div>
   </div>
   <h3>Songs <small>${L}</small></h3>`+
@@ -574,6 +578,7 @@ function openCat(ci,edit){
   change(f,el){
    if(f==='name'){c.name=el.value.trim().slice(0,24)||'Cue';el.value=c.name;$('#shTitle').textContent=c.name;save()}
    if(f==='cont'){c.cont=el.checked;save()}
+   if(f==='toggle'){c.toggle=el.checked;save()}
    if(f==='auto'){c.auto=clamp(parseInt(el.value,10)||0,0,600);el.value=c.auto;save()}
    if(f==='start'){const s=c.songs[+el.dataset.i],ms=parseTime(el.value);
     if(ms==null)toast('Type a time like 1:05 or 0:42.5');else{s.start=clamp(Math.round(ms/100)*100,0,s.dur?s.dur-1000:1e9);save()}
@@ -656,7 +661,7 @@ async function openDevices(){
   `<p class="tip">Don't see it? Open Spotify on the phone or laptop plugged into the rink's sound, play any song for a second, then tap Refresh.</p><button class="btn wide" data-a="refresh">${I.refresh} Refresh</button>`;
 }
 
-const exportJSON=()=>JSON.stringify({app:'rink-dj',v:1,fade:S.fade,standby:S.standby,cats:S.cats.map(({name,color,mode,cont,auto,songs})=>({name,color,mode,cont,auto,songs}))});
+const exportJSON=()=>JSON.stringify({app:'rink-dj',v:1,fade:S.fade,standby:S.standby,cats:S.cats.map(({name,color,mode,cont,auto,toggle,songs})=>({name,color,mode,cont,auto,toggle,songs}))});
 const cleanArt=a=>/^(https:|data:image\/)/.test(String(a||''))?String(a):'';
 function openSettings(){
  const h=`<div class="form">
@@ -691,6 +696,7 @@ function openSettings(){
    if(a==='load'){try{const d=JSON.parse($('#impTxt').value);if(!Array.isArray(d.cats))throw 0;
      S.cats=d.cats.map(c=>mkCat(String(c.name||'Cue').slice(0,24),/^#[0-9a-f]{6}$/i.test(c.color)?c.color:COLORS[0],c.mode==='order'?'order':'shuffle',!!c.cont,clamp(+c.auto||0,0,600),
       (c.songs||[]).filter(s=>s&&/^spotify:track:/.test(s.uri)).map(s=>({uri:s.uri,name:String(s.name||''),artist:String(s.artist||''),art:cleanArt(s.art),dur:+s.dur||0,start:Math.max(0,+s.start||0)}))));
+     S.cats.forEach((x,k)=>{if(typeof d.cats[k]?.toggle==='boolean')x.toggle=d.cats[k].toggle});
      if('fade' in d)S.fade=clamp(+d.fade||0,0,4);if(d.standby&&/^spotify:track:/.test(d.standby.uri))S.standby={...d.standby,art:cleanArt(d.standby.art)};
      save();closeSheet();toast('Setup loaded.')}catch{toast("That doesn't look like a Rink DJ setup.")}return}
    if(a==='logout'){tok=null;LS.del('rinkdj.tok');closeSheet();return showSetup()}
