@@ -294,7 +294,15 @@ const pickImg=imgs=>{const a=(imgs||[]).filter(Boolean);return (a.find(x=>x.widt
 const song=t=>({uri:t.uri,name:t.name||'',artist:(t.artists||[]).map(a=>a.name).join(', '),art:pickImg(t.album?.images),dur:t.duration_ms||0,start:0});
 const art=s=>s.art?`<img src="${esc(s.art)}" alt="" loading="lazy">`:'<span class="ph"></span>';
 function fmt(ms,tenths){ms=Math.max(0,ms||0);if(tenths)ms=Math.round(ms/100)*100;const s=ms/1000,m=Math.floor(s/60),r=s-m*60;return m+':'+(tenths?r.toFixed(1).padStart(4,'0'):String(Math.floor(r)).padStart(2,'0'))}
-function parseTime(v){v=String(v).trim().replace(',','.');let m=v.match(/^(\d*):(\d{1,2}(?:\.\d*)?)$/);if(m)return Math.round(((+m[1]||0)*60+ +m[2])*1000);if(/^\d+(?:\.\d*)?$/.test(v))return Math.round(+v*1000);return null}
+/* Start times: "1:05", "1:05.5", or digits only (the iPhone number pad has no colon): "45" = 0:45, "105" = 1:05, "105.5" = 1:05.5. */
+function parseTime(v){
+ v=String(v).trim().replace(',','.');
+ const i=v.lastIndexOf(':');
+ if(i>=0){const mm=v.slice(0,i).replace(/\D/g,'')||'0',ss=v.slice(i+1);if(!/^\d{1,2}(\.\d*)?$/.test(ss))return null;return Math.round((+mm*60+parseFloat(ss))*1000)}
+ const m=v.match(/^(\d+)(\.\d*)?$/);if(!m)return null;
+ const d=m[1],f=parseFloat('0'+(m[2]||''))||0;
+ return Math.round(((d.length<=2?+d:+d.slice(0,-2)*60+ +d.slice(-2))+f)*1000);
+}
 
 /* ---------- demo catalogue (made-up songs, no audio) ---------- */
 const DT=[['Blue Line Anthem','The Sample Skaters',198],['Five-Hole Fever','Demo Band',221],['Zamboni Shuffle','Rink Rats',174],['Top Shelf','Neon Pucks',203],['Penalty Box Blues','The Sin Bin',187],['Hat Trick Night','Demo Band',236],['Breakaway','Northern Ice',212],['Overtime Lights','The Sample Skaters',245],['Faceoff Drum Line','Rink Rats',96],['Power Play','Neon Pucks',189],['Glove Save','Northern Ice',201],['Third Period Push','The Sin Bin',228],['Ten Minutes of Silence','Demo Quiet',600]].map(([name,artist,sec],i)=>{
@@ -568,7 +576,7 @@ function openCat(ci,edit){
    <div class="startbar"><span class="lbl">Start at</span><button data-a="adj" data-i="${si}" data-v="-500" aria-label="Half a second earlier">−½s</button><input class="st" data-f="start" data-i="${si}" value="${fmt(s.start,true)}" inputmode="decimal" aria-label="Start time for ${esc(s.name)}"><button data-a="adj" data-i="${si}" data-v="500" aria-label="Half a second later">+½s</button></div>
    <div class="acts"><button data-a="prev" data-i="${si}">${I.play} Preview</button><button data-a="mark" data-i="${si}">${I.flag} Start here</button><button data-a="up" data-i="${si}" aria-label="Move up" ${si?'':'disabled'}>${I.up}</button><button data-a="down" data-i="${si}" aria-label="Move down" ${si<L-1?'':'disabled'}>${I.down}</button></div></div>`).join('')||'<p class="empty">No songs yet. Add some below.</p>')+
   `<div class="addrow"><button class="btn" data-a="search">${I.search} Search Spotify</button><button class="btn" data-a="pls">${I.list} From my playlists</button></div>
-  <p class="tip">Setting a start point: tap Preview, and when the part you want hits, tap <b>Start here</b>. Nudge it with −½s and +½s.</p>
+  <p class="tip">Setting a start point: tap Preview, and when the part you want hits, tap <b>Start here</b>. Nudge it with −½s and +½s, or type it: 1:05, or just 105 on the number pad.</p>
   <button class="btn wide" data-a="view">Done</button>
   <button class="btn danger wide" data-a="delcat">Delete this cue</button>`;
  }else{
@@ -607,7 +615,7 @@ function openCat(ci,edit){
    if(f==='toggle'){c.toggle=el.checked;save()}
    if(f==='auto'){c.auto=clamp(parseInt(el.value,10)||0,0,600);el.value=c.auto;save()}
    if(f==='start'){const s=c.songs[+el.dataset.i],ms=parseTime(el.value);
-    if(ms==null)toast('Type a time like 1:05 or 0:42.5');else{s.start=clamp(Math.round(ms/100)*100,0,s.dur?s.dur-1000:1e9);save()}
+    if(ms==null)toast('Type a time like 1:05, or just 105.');else{s.start=clamp(Math.round(ms/100)*100,0,s.dur?s.dur-1000:1e9);save();toast(`${s.name} will start at ${fmt(s.start,true)}`)}
     el.value=fmt(s.start,true)}
   }
  });
@@ -781,6 +789,10 @@ $('#sheet').addEventListener('click',e=>{
  if(b&&!b.disabled&&ctx?.on)Promise.resolve().then(()=>ctx.on(b.dataset.a,b,e)).catch(err=>toast(err.message));
 });
 $('#sheet').addEventListener('change',e=>{const el=e.target.closest('[data-f]');if(el&&ctx?.change)ctx.change(el.dataset.f,el)});
+/* Start-time box: tapping it clears it (old time shown as the placeholder) so typing replaces it; left empty, the old time comes back. */
+$('#sheet').addEventListener('focusin',e=>{const el=e.target;if(el.matches('.st')){el.placeholder=el.value;el.value=''}});
+$('#sheet').addEventListener('focusout',e=>{const el=e.target;if(el.matches('.st')&&!el.value.trim())el.value=el.placeholder});
+$('#sheet').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('.st')){e.preventDefault();e.target.blur()}});
 $('#sheet').addEventListener('submit',e=>{e.preventDefault();ctx?.submit?.(e.target)});
 $('#shClose').onclick=closeSheet;
 $('#shBack').onclick=()=>ctx?.back?.();
