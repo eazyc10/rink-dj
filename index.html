@@ -361,7 +361,7 @@ async function handleCallback(){
  const r=await fetch(TOKEN_URL,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',code:p.get('code'),redirect_uri:REDIRECT,client_id:S.clientId,code_verifier:pk.ver})});
  const j=await r.json().catch(()=>({}));
  if(!r.ok)return toast('Spotify sign-in failed: '+(j.error_description||j.error||r.status));
- setTok(j);toast('Connected to Spotify.');
+ setTok(j);toast('Connected to Spotify.');return true;
 }
 let refreshing=null;
 async function token(){
@@ -548,7 +548,7 @@ function renderNow(){
  const im=$('#npArt');if(n?.art)im.src=n.art;else im.removeAttribute('src');
  $('#npCat').innerHTML=n?`<i></i>${esc(n.standby?'Standby':n.cat||'')}`:'Ready';
  $('#npTitle').textContent=n?(n.standby?'Silence (keeping Spotify awake)':n.name):'Nothing playing';
- $('#npSub').textContent=n?(n.standby?'':n.artist):(!S.device?'Pick a speaker to start':S.standby?'Tap a cue, or Stop to start standby':'Tap a cue to play');
+ $('#npSub').textContent=n?(n.standby?'':n.artist):(!S.device?'Tap Pick speaker to connect Spotify':S.standby?'Tap a cue, or Stop to start standby':'Tap a cue to play');
  if(!n){$('#npTime').textContent='';$('#npBar').style.width='0'}
  $('#stopBtn').classList.toggle('fading',fading);$('#stopLbl').textContent=fading?'Cut':'Stop';
  tick();
@@ -701,16 +701,45 @@ async function openPlaylist(ci,p){
  $('#shBody').innerHTML=ts.length?`<button class="btn primary wide" data-a="all" style="margin:0 0 6px">Add all ${ts.length} to ${esc(c.name)}</button>`+ts.map((t,i)=>resRow(t,i,c)).join('')+(its.length>=MAXPL?`<p class="tip">Showing the first ${MAXPL} songs.</p>`:''):'<p class="empty">No songs in this playlist.</p>'+OWN_ONLY;
 }
 
+/* Speaker sheet: also the connect step. With Spotify closed it offers Open Spotify, and on return it finds the device and connects without playing anything. */
+let devWatch=0;
 async function openDevices(){
  let ds=[];
  const id=sheet('Speaker','<p class="tip">Looking for Spotify…</p>',{on(a,b){
   if(a==='refresh')return openDevices();
-  if(a==='dev'){const d=ds.find(x=>x.id===b.dataset.id);if(!d)return;setDevice(d);api('PUT','/me/player',{device_ids:[d.id],play:false}).catch(()=>{});closeSheet();renderNow();toast('Music will play on '+d.name)}
+  if(a==='dev'){const d=ds.find(x=>x.id===b.dataset.id);if(d)connectTo(d)}
  }});
+ const draw=()=>{
+  $('#shBody').innerHTML=ds.length?ds.map(d=>`<button class="srow${S.device?.id===d.id?' next':''}" data-a="dev" data-id="${esc(d.id)}"><span class="ph dv">${I.spk}</span><span class="meta"><b>${esc(d.name)}</b><small>${esc(d.type)}${d.is_active?' · active':''}${d.supports_volume?' · can fade':''}</small></span><span class="chipr">${S.device?.id===d.id?'Selected':''}</span></button>`).join('')+
+   `<p class="tip">Don't see it? Open Spotify on the phone or laptop plugged into the rink's sound, then tap Refresh.</p><button class="btn wide" data-a="refresh">${I.refresh} Refresh</button>`
+  :`<p class="tip">Spotify isn't open yet. Open it on this phone, or on the laptop plugged into the rink's sound, then come back here. Rink DJ connects by itself and doesn't play anything.</p>
+   <a class="btn primary wide" href="spotify:">Open Spotify</a>
+   <p class="tip" id="dvStat"></p><button class="btn wide" data-a="refresh">${I.refresh} Refresh</button>`;
+ };
  try{ds=(await api('GET','/me/player/devices'))?.devices||[]}catch(e){return fail(id,e)}
  if(id!==sheetId)return;
- $('#shBody').innerHTML=(ds.length?ds.map(d=>`<button class="srow${S.device?.id===d.id?' next':''}" data-a="dev" data-id="${esc(d.id)}"><span class="ph dv">${I.spk}</span><span class="meta"><b>${esc(d.name)}</b><small>${esc(d.type)}${d.is_active?' · active':''}${d.supports_volume?' · can fade':''}</small></span><span class="chipr">${S.device?.id===d.id?'Selected':''}</span></button>`).join(''):'<p class="empty">No Spotify devices found.</p>')+
-  `<p class="tip">Don't see it? Open Spotify on the phone or laptop plugged into the rink's sound, play any song for a second, then tap Refresh.</p><button class="btn wide" data-a="refresh">${I.refresh} Refresh</button>`;
+ draw();
+ if(!ds.length)devWatch=id;
+ ctx.recheck=async()=>{
+  if(devWatch!==id||id!==sheetId)return;devWatch=0;
+  const st=$('#dvStat');if(st)st.textContent='Looking for Spotify…';
+  for(let k=0;k<12&&id===sheetId;k++){
+   try{ds=(await api('GET','/me/player/devices'))?.devices||[]}catch{ds=[]}
+   if(id!==sheetId)return;
+   if(ds.length){
+    const d=ds.find(x=>x.id===S.device?.id)||ds.find(x=>x.name===S.device?.name)||ds.find(x=>x.is_active)||(ds.length===1?ds[0]:null);
+    if(d)return connectTo(d);
+    return draw();
+   }
+   await sleep(800);
+  }
+  if(id===sheetId){devWatch=id;const st=$('#dvStat');if(st)st.textContent="Still can't see Spotify. Open it, then tap Refresh."}
+ };
+}
+function connectTo(d){
+ setDevice(d);api('PUT','/me/player',{device_ids:[d.id],play:false}).catch(()=>{});
+ closeSheet();renderNow();
+ toast(`Connected to ${d.name}. Nothing plays until you tap a cue${S.standby?' (or Stop to start standby)':''}.`);
 }
 
 const exportJSON=()=>JSON.stringify({app:'rink-dj',v:1,fade:S.fade,standby:S.standby,cats:S.cats.map(({name,color,mode,cont,auto,toggle,songs})=>({name,color,mode,cont,auto,toggle,songs}))});
@@ -823,8 +852,8 @@ $('#connect').onclick=()=>login().catch(e=>toast(e.message));
 $('#copyRu').onclick=()=>navigator.clipboard.writeText(REDIRECT).then(()=>toast('Copied. Paste it into Redirect URIs.'),()=>toast('Copy was blocked. Select the address and copy it.'));
 $('#demoBtn').onclick=()=>{DEMO=true;LS.set('rinkdj.mode','demo');loadCfg();showApp()};
 document.addEventListener('pointerdown',()=>{if(!wl||wl.released)wake()},{passive:true});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();sync();wakeRetry(false)}});
-addEventListener('focus',()=>wakeRetry(false));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();sync();wakeRetry(false);ctx?.recheck?.()}});
+addEventListener('focus',()=>{wakeRetry(false);ctx?.recheck?.()});
 addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!$('#sheet').hidden)return closeSheet();
  if(!$('#sheet').hidden||$('#app').hidden||e.target.closest?.('input,textarea,select')||e.metaKey||e.ctrlKey||e.altKey)return;
@@ -838,8 +867,9 @@ document.querySelectorAll('[data-ic]').forEach(el=>el.insertAdjacentHTML('afterb
  DEMO=new URLSearchParams(location.search).has('demo')||LS.get('rinkdj.mode',null)==='demo';
  if(DEMO)LS.set('rinkdj.mode','demo');
  loadCfg();tok=LS.get('rinkdj.tok',null);
- if(!DEMO){try{await handleCallback()}catch(e){toast(e.message)}}
+ let fresh=false;if(!DEMO){try{fresh=await handleCallback()}catch(e){toast(e.message)}}
  if(DEMO||tok)showApp();else showSetup();
+ if(fresh&&!S.device)openDevices();
  setInterval(tick,250);setInterval(sync,5000);
 })();
 }
