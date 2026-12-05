@@ -197,6 +197,7 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 .rbtns{display:flex;gap:6px;align-items:center}
 .ib{width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:var(--panel2);display:grid;place-items:center}
 .btn{height:46px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:600}
+a.btn{text-decoration:none;color:var(--ink)}
 .btn.primary{background:var(--red);border-color:var(--red);color:#fff}
 .btn.wide{width:100%;margin-top:12px}
 .btn.sm{height:38px;padding:0 12px;font-size:14px}
@@ -259,6 +260,7 @@ const API='https://api.spotify.com/v1',TOKEN_URL='https://accounts.spotify.com/a
 const SCOPES='user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative';
 const COLORS=['#d91e2a','#1f6fc4','#0c8a66','#6d3fd1','#d9640a','#a8740a','#c2286f','#475569'];
 const NODEV="Spotify isn't open on a speaker. Open Spotify on the phone or laptop plugged into the rink's sound, play any song for a second, then try again.";
+const noDev=()=>Object.assign(new Error(NODEV),{nodev:true});
 
 const sv=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const I={
@@ -376,12 +378,13 @@ async function ensureDevice(){
  const ds=(await api('GET','/me/player/devices'))?.devices||[];
  const d=ds.find(x=>x.is_active)||(ds.length===1?ds[0]:null);
  if(d){setDevice(d);return true}
- openDevices();toast(ds.length?'Pick which device plays the music.':NODEV);return false;
+ if(!ds.length)throw noDev();
+ openDevices();toast('Pick which device plays the music.');return false;
 }
 async function recoverDevice(){
  const ds=(await api('GET','/me/player/devices'))?.devices||[];
  const d=ds.find(x=>x.id===S.device?.id)||ds.find(x=>x.name===S.device?.name)||(ds.length===1?ds[0]:null);
- if(!d)return false;
+ if(!d){if(!ds.length)return false;openDevices();throw new Error('Pick which device plays the music, then tap the cue again.')}
  setDevice(d);await api('PUT','/me/player',{device_ids:[d.id],play:false}).catch(()=>{});await sleep(400);return true;
 }
 
@@ -394,7 +397,7 @@ async function startPlayback(uris,pos,meta){
  try{await api('PUT','/me/player/play'+dq('?'),body)}
  catch(e){
   if(e.status!==404&&e.reason!=='NO_ACTIVE_DEVICE')throw e;
-  if(!(await recoverDevice()))throw new Error(NODEV);
+  if(!(await recoverDevice()))throw noDev();
   await api('PUT','/me/player/play'+dq('?'),body);
  }
  if(savedVol!=null){const v=savedVol;savedVol=null;api('PUT',`/me/player/volume?volume_percent=${v}`+dq('&')).catch(()=>{})}
@@ -413,7 +416,33 @@ async function fire(ci,si){
  const s=c.songs[i],n=c.songs.length;let uris=[s.uri];
  if(c.cont){const bag=c.bag||[];const rest=c.mode==='order'?[...Array(n-1).keys()].map(k=>(i+1+k)%n):[...bag,...[...Array(n).keys()].filter(k=>k!==i&&!bag.includes(k))];uris=uris.concat(rest.map(k=>c.songs[k].uri)).slice(0,50)}
  try{if(await startPlayback(uris,s.start,{catId:c.id,cat:c.name,color:c.color,uri:s.uri,name:s.name,artist:s.artist,art:s.art,dur:s.dur})&&c.auto>0)autoT=setTimeout(()=>stop(),c.auto*1000)}
- catch(e){toast(e.message)}
+ catch(e){if(e.nodev)noSpotify(c.name,()=>fire(ci,i));else toast(e.message)}
+}
+/* No Spotify device: offer to open the app, then play the cue once a device shows up. */
+let pend=null;
+function noSpotify(label,retry){
+ const id=sheet("Spotify isn't open",`<p class="tip">Rink DJ plays music through the Spotify app, and Spotify isn't running on any speaker right now.</p>
+ <a class="btn primary wide" href="spotify:">Open Spotify</a>
+ <p class="tip" id="nsStat">Open Spotify on this phone, or on the laptop plugged into the rink's sound. When you come back here, ${esc(label)} starts by itself.</p>
+ <button class="btn wide" data-a="retry">${I.refresh} Try again</button>`,{on(a){if(a==='retry')return wakeRetry(true)}});
+ pend={id,retry,t:Date.now()};
+}
+async function wakeRetry(manual){
+ const p=pend;
+ if(!p||p.id!==sheetId||Date.now()-p.t>180000){pend=null;return}
+ if(p.busy)return;p.busy=true;
+ const st=$('#nsStat');if(st)st.textContent='Looking for Spotify…';
+ try{
+  for(let k=0;k<(manual?3:12);k++){
+   const ds=(await api('GET','/me/player/devices'))?.devices||[];
+   if(p.id!==sheetId)return;
+   const d=ds.find(x=>x.id===S.device?.id)||ds.find(x=>x.name===S.device?.name)||ds.find(x=>x.is_active)||(ds.length===1?ds[0]:null);
+   if(d){pend=null;closeSheet();setDevice(d);await api('PUT','/me/player',{device_ids:[d.id],play:false}).catch(()=>{});await sleep(400);return await p.retry()}
+   if(ds.length){pend=null;openDevices();return toast('Pick which device plays the music, then tap the cue again.')}
+   await sleep(800);
+  }
+  if(p.id===sheetId&&st)st.textContent="Still can't find Spotify. Open it, play any song for a second, then come back or tap Try again.";
+ }catch(e){toast(e.message)}finally{p.busy=false}
 }
 async function stop(){
  clearTimeout(autoT);const my=++seq,hard=fading;fading=false;
@@ -693,7 +722,8 @@ $('#connect').onclick=()=>login().catch(e=>toast(e.message));
 $('#copyRu').onclick=()=>navigator.clipboard.writeText(REDIRECT).then(()=>toast('Copied. Paste it into Redirect URIs.'),()=>toast('Copy was blocked. Select the address and copy it.'));
 $('#demoBtn').onclick=()=>{DEMO=true;LS.set('rinkdj.mode','demo');loadCfg();showApp()};
 document.addEventListener('pointerdown',()=>{if(!wl||wl.released)wake()},{passive:true});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();sync()}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();sync();wakeRetry(false)}});
+addEventListener('focus',()=>wakeRetry(false));
 addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!$('#sheet').hidden)return closeSheet();
  if(!$('#sheet').hidden||$('#app').hidden||e.target.closest?.('input,textarea,select')||e.metaKey||e.ctrlKey||e.altKey)return;
