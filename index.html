@@ -369,6 +369,16 @@ async function api(method,path,body,retry=1){
  return j;
 }
 
+/* Follow a Spotify paging object's `next` links. Stops at `max` items. */
+async function allPages(path,max=1000,onPage){
+ let out=[];
+ while(path){
+  const j=await api('GET',path);out=out.concat((j?.items||[]).filter(Boolean));onPage?.(out.length);
+  path=out.length<max&&j?.next?.startsWith(API)?j.next.slice(API.length):null;
+ }
+ return out.slice(0,max);
+}
+
 /* ---------- devices ---------- */
 const dq=p=>S.device?.id?`${p}device_id=${encodeURIComponent(S.device.id)}`:'';
 function setDevice(d){S.device={id:d.id,name:d.name};save();renderDev()}
@@ -611,12 +621,13 @@ function openSearch(tg){
 async function openPlaylists(ci){
  let pls=[];
  const id=sheet('From my playlists','<p class="tip">Loading your playlists…</p>',{back:()=>openCat(ci,true),on(a,b){if(a==='pl')openPlaylist(ci,pls[+b.dataset.i])}});
- try{pls=((await api('GET','/me/playlists?limit=50'))?.items||[]).filter(Boolean)}catch(e){return fail(id,e)}
+ try{pls=await allPages('/me/playlists?limit=50',500)}catch(e){return fail(id,e)}
  if(id!==sheetId)return;
  $('#shBody').innerHTML=(pls.map((p,i)=>`<button class="srow" data-a="pl" data-i="${i}">${art({art:pickImg(p.images)})}<span class="meta"><b>${esc(p.name)}</b><small>${esc((p.items||p.tracks)?.total??'')} songs</small></span><span class="chipr">${I.fwd}</span></button>`).join('')||'<p class="empty">No playlists found.</p>')+OWN_ONLY;
 }
+const MAXPL=1000;
 async function openPlaylist(ci,p){
- const c=S.cats[ci];let ts=[];
+ const c=S.cats[ci];let ts=[],its=[];
  const id=sheet(p.name,'<p class="tip">Loading songs…</p>',{back:()=>openPlaylists(ci),on(a,b){
   const t=ts[+b.dataset.i];
   if(a==='hear')return hear(t);
@@ -624,12 +635,13 @@ async function openPlaylist(ci,p){
   if(a==='all'){let k=0;for(const t of ts)if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));k++}c.bag=[];save();toast(`Added ${k} song${k===1?'':'s'} to ${c.name}`);openCat(ci,true)}
  }});
  try{
-  let j;try{j=await api('GET',`/playlists/${encodeURIComponent(p.id)}/items?limit=50`)}
-  catch(e){if(e.status!==404&&e.status!==400)throw e;j=await api('GET',`/playlists/${encodeURIComponent(p.id)}/tracks?limit=50`)}
-  ts=(j?.items||[]).map(x=>x?.item||x?.track).filter(t=>t?.uri?.startsWith('spotify:track'));
+  const prog=n=>{if(id===sheetId)$('#shBody').innerHTML=`<p class="tip">Loading songs… ${n}</p>`};
+  try{its=await allPages(`/playlists/${encodeURIComponent(p.id)}/items?limit=50`,MAXPL,prog)}
+  catch(e){if(e.status!==404&&e.status!==400)throw e;its=await allPages(`/playlists/${encodeURIComponent(p.id)}/tracks?limit=50`,MAXPL,prog)}
+  ts=its.map(x=>x?.item||x?.track).filter(t=>t?.uri?.startsWith('spotify:track'));
  }catch(e){return fail(id,e,OWN_ONLY)}
  if(id!==sheetId)return;
- $('#shBody').innerHTML=ts.length?`<button class="btn primary wide" data-a="all" style="margin:0 0 6px">Add all ${ts.length} to ${esc(c.name)}</button>`+ts.map((t,i)=>resRow(t,i,c)).join('')+(ts.length===50?'<p class="tip">Showing the first 50 songs.</p>':''):'<p class="empty">No songs in this playlist.</p>'+OWN_ONLY;
+ $('#shBody').innerHTML=ts.length?`<button class="btn primary wide" data-a="all" style="margin:0 0 6px">Add all ${ts.length} to ${esc(c.name)}</button>`+ts.map((t,i)=>resRow(t,i,c)).join('')+(its.length>=MAXPL?`<p class="tip">Showing the first ${MAXPL} songs.</p>`:''):'<p class="empty">No songs in this playlist.</p>'+OWN_ONLY;
 }
 
 async function openDevices(){
