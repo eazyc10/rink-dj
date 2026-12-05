@@ -309,6 +309,7 @@ async function demoApi(m,p,b){
  if(path==='/me/player/pause'){if(!D.playing)throw Object.assign(new Error('Spotify: Player command failed: Restriction violated'),{status:403});D.pos=prog();D.playing=false;return null}
  if(path==='/me/player/volume'){if(!dev().supports_volume)throw Object.assign(new Error('Spotify: Cannot control device volume'),{status:403});D.vol=+q.get('volume_percent');return null}
  if(path==='/me/player'&&m==='PUT'){D.dev=b.device_ids[0];return null}
+ if(path==='/me/player/repeat'){D.rep=q.get('state');return null}
  if(path==='/me/player'||path==='/me/player/currently-playing'){const t=DT.find(x=>x.uri===D.uri);if(!t)return null;const pr=Math.min(prog(),t.duration_ms);return {device:dev(),is_playing:D.playing&&pr<t.duration_ms,progress_ms:pr,item:t}}
  if(path==='/search'){const w=(q.get('q')||'').toLowerCase().split(/\s+/).filter(Boolean),o=+q.get('offset')||0;const r=DT.filter(t=>w.every(x=>(t.name+' '+t.artists[0].name).toLowerCase().includes(x)));return {tracks:{items:r.slice(o,o+10),total:r.length}}}
  if(path.startsWith('/tracks/')){const t=DT.find(x=>x.id===path.slice(8));if(t)return t;throw Object.assign(new Error('Spotify: Not found'),{status:404})}
@@ -402,8 +403,11 @@ async function recoverDevice(){
 
 /* ---------- playback ---------- */
 let now=null,autoT=null,seq=0,savedVol=null,fading=false;
+/* Standby: a short silent track looped with repeat=track keeps Spotify playing (so the phone doesn't put it to sleep). */
+const rep=st=>api('PUT',`/me/player/repeat?state=${st}`+dq('&')).catch(()=>{});
 async function startPlayback(uris,pos,meta){
  clearTimeout(autoT);seq++;fading=false;
+ if(S.standby)uris=[...uris.slice(0,49),S.standby.uri];
  if(!(await ensureDevice()))return false;
  const body={uris,position_ms:Math.max(0,Math.round(pos||0))};
  try{await api('PUT','/me/player/play'+dq('?'),body)}
@@ -413,6 +417,7 @@ async function startPlayback(uris,pos,meta){
   try{await api('PUT','/me/player/play'+dq('?'),body)}
   catch(e2){if(e2.status===404||e2.status>=500)throw asleep();throw e2}
  }
+ rep('off');
  if(savedVol!=null){const v=savedVol;savedVol=null;api('PUT',`/me/player/volume?volume_percent=${v}`+dq('&')).catch(()=>{})}
  now={...meta,t0:Date.now(),started:Date.now(),startMs:body.position_ms};renderNow();renderGrid();return true;
 }
@@ -476,27 +481,29 @@ async function stop(){
   }
  }
  try{
-  if(S.standby)await api('PUT','/me/player/play'+dq('?'),{uris:[S.standby.uri],position_ms:0});
+  if(S.standby){await api('PUT','/me/player/play'+dq('?'),{uris:[S.standby.uri],position_ms:0});rep('track')}
   else await api('PUT','/me/player/pause'+dq('?'));
  }catch(e){if(e.status!==403&&e.status!==404)toast(e.message)}
  if(savedVol!=null&&my===seq){const v=savedVol;savedVol=null;await api('PUT',`/me/player/volume?volume_percent=${v}`+dq('&')).catch(()=>{})}
  if(my!==seq)return;
- now=S.standby?{standby:true,t0:Date.now(),started:Date.now(),startMs:0,dur:S.standby.dur,name:S.standby.name}:null;
+ now=S.standby?standbyNow():null;
  renderNow();renderGrid();
 }
+const standbyNow=()=>({standby:true,t0:Date.now(),started:Date.now(),startMs:0,dur:S.standby.dur,name:S.standby.name});
 async function sync(){
  if(!now||document.hidden||fading)return;
  try{
   const j=await api('GET','/me/player/currently-playing');if(!now)return;
   const old=Date.now()-now.started>5000;
   if(!j||!j.item){if(old){now=null;renderNow();renderGrid()}return}
+  if(!now.standby&&S.standby&&j.item.uri===S.standby.uri){rep('track');now=standbyNow();now.startMs=j.progress_ms||0;renderNow();renderGrid();return}
   if(!now.standby&&j.item.uri!==now.uri){const t=song(j.item);Object.assign(now,{uri:t.uri,name:t.name,artist:t.artist,art:t.art,dur:t.dur})}
   now.t0=Date.now();now.startMs=j.progress_ms||0;
   if(!j.is_playing&&old){now=null;renderGrid()}
   renderNow();
  }catch{}
 }
-function tick(){if(!now)return;const d=now.dur||1,pos=Math.min(now.startMs+Date.now()-now.t0,d);$('#npBar').style.width=(pos/d*100)+'%';$('#npTime').textContent=now.standby?'':fmt(pos)+' / '+fmt(d)}
+function tick(){if(!now)return;const d=now.dur||1,el=now.startMs+Date.now()-now.t0,pos=now.standby?el%d:Math.min(el,d);$('#npBar').style.width=(pos/d*100)+'%';$('#npTime').textContent=now.standby?'':fmt(pos)+' / '+fmt(d)}
 
 /* ---------- main screen ---------- */
 function renderNow(){
@@ -504,7 +511,7 @@ function renderNow(){
  const im=$('#npArt');if(n?.art)im.src=n.art;else im.removeAttribute('src');
  $('#npCat').innerHTML=n?`<i></i>${esc(n.standby?'Standby':n.cat||'')}`:'Ready';
  $('#npTitle').textContent=n?(n.standby?'Silence (keeping Spotify awake)':n.name):'Nothing playing';
- $('#npSub').textContent=n?(n.standby?'':n.artist):(S.device?'Tap a cue to play':'Pick a speaker to start');
+ $('#npSub').textContent=n?(n.standby?'':n.artist):(!S.device?'Pick a speaker to start':S.standby?'Tap a cue, or Stop to start standby':'Tap a cue to play');
  if(!n){$('#npTime').textContent='';$('#npBar').style.width='0'}
  $('#stopBtn').classList.toggle('fading',fading);$('#stopLbl').textContent=fading?'Cut':'Stop';
  tick();
@@ -672,7 +679,7 @@ function openSettings(){
  </div>
  <p class="tip">Fades need a speaker Spotify can turn down, like a laptop or most smart speakers. Phones don't allow it, so Stop cuts straight away there. Tap Stop twice to cut a fade short.</p>
  <div class="fld"><span>Standby track</span><span class="inl"><b>${S.standby?esc(S.standby.name):'None'}</b><button class="btn sm" data-a="standby">Choose</button>${S.standby?'<button class="btn sm" data-a="nostandby">Clear</button>':''}</span></div>
- <p class="tip">A phone can put Spotify to sleep while it sits paused, and then the next cue fails. With a long silent track set here, Stop plays silence instead of pausing.</p>
+ <p class="tip">A phone can put Spotify to sleep while it sits paused, and then the next cue fails. With a silent track set here, Stop plays it on repeat instead of pausing, and it also follows every cue's songs, so Spotify never goes quiet. Any length works (30 seconds or more is best). Preview it on the real speakers first: some "silent" tracks hiss. Tap Stop once you're set up to start it before the first cue.</p>
  <label class="chk"><input type="checkbox" data-f="wake" ${S.wake?'checked':''}><span>Keep screen on<small>Stops this phone locking during the game.</small></span></label>
  <h3>Cues</h3>
  ${S.cats.map((c,i)=>`<div class="crow"><i style="--c:${esc(c.color)}"></i><span>${esc(c.name)}</span><button data-a="cup" data-i="${i}" aria-label="Move ${esc(c.name)} up" ${i?'':'disabled'}>${I.up}</button><button data-a="cdown" data-i="${i}" aria-label="Move ${esc(c.name)} down" ${i<S.cats.length-1?'':'disabled'}>${I.down}</button></div>`).join('')}
