@@ -325,6 +325,7 @@ async function demoApi(m,p,b){
  if(path==='/me/player/volume'){if(!dev().supports_volume)throw Object.assign(new Error('Spotify: Cannot control device volume'),{status:403});D.vol=+q.get('volume_percent');return null}
  if(path==='/me/player'&&m==='PUT'){D.dev=b.device_ids[0];return null}
  if(path==='/me/player/repeat'){D.rep=q.get('state');return null}
+ if(path==='/me/player/seek'){D.pos=+q.get('position_ms');D.t0=Date.now();return null}
  if(path==='/me/player'||path==='/me/player/currently-playing'){const t=DT.find(x=>x.uri===D.uri);if(!t)return null;const pr=Math.min(prog(),t.duration_ms);return {device:dev(),is_playing:D.playing&&pr<t.duration_ms,progress_ms:pr,item:t}}
  if(path==='/search'){const w=(q.get('q')||'').toLowerCase().split(/\s+/).filter(Boolean),o=+q.get('offset')||0;const r=DT.filter(t=>w.every(x=>(t.name+' '+t.artists[0].name).toLowerCase().includes(x)));return {tracks:{items:r.slice(o,o+10),total:r.length}}}
  if(path.startsWith('/tracks/')){const t=DT.find(x=>x.id===path.slice(8));if(t)return t;throw Object.assign(new Error('Spotify: Not found'),{status:404})}
@@ -420,6 +421,20 @@ async function recoverDevice(){
 let now=null,autoT=null,seq=0,savedVol=null,fading=false;
 /* Standby: a short silent track looped with repeat=track keeps Spotify playing (so the phone doesn't put it to sleep). */
 const rep=st=>api('PUT',`/me/player/repeat?state=${st}`+dq('&')).catch(()=>{});
+/* Spotify on phones sometimes ignores position_ms and starts at 0. Check once the track shows up, and seek if needed. */
+async function verifyStart(uri,pos,my){
+ for(let k=0;k<10;k++){
+  await sleep(k?250:300);if(my!==seq)return;
+  let j;try{j=await api('GET','/me/player/currently-playing')}catch{return}
+  if(my!==seq)return;
+  if(j?.item?.uri!==uri)continue;
+  if((j.progress_ms||0)<pos-1500){
+   await api('PUT',`/me/player/seek?position_ms=${pos}`+dq('&')).catch(()=>{});
+   if(my===seq&&now){now.t0=Date.now();now.startMs=pos;renderNow()}
+  }
+  return;
+ }
+}
 async function startPlayback(uris,pos,meta){
  clearTimeout(autoT);seq++;fading=false;
  if(S.standby)uris=[...uris.slice(0,49),S.standby.uri];
@@ -434,7 +449,9 @@ async function startPlayback(uris,pos,meta){
  }
  rep('off');
  if(savedVol!=null){const v=savedVol;savedVol=null;api('PUT',`/me/player/volume?volume_percent=${v}`+dq('&')).catch(()=>{})}
- now={...meta,t0:Date.now(),started:Date.now(),startMs:body.position_ms};renderNow();renderGrid();return true;
+ now={...meta,t0:Date.now(),started:Date.now(),startMs:body.position_ms};renderNow();renderGrid();
+ if(body.position_ms>1500)verifyStart(uris[0],body.position_ms,seq);
+ return true;
 }
 function ensureBag(c){const n=c.songs.length;c.bag=(c.bag||[]).filter(i=>i<n);if(!c.bag.length&&n){const b=[...Array(n).keys()];for(let k=n-1;k>0;k--){const j=Math.random()*(k+1)|0;[b[k],b[j]]=[b[j],b[k]]}if(n>1&&b[0]===c.last)b.push(b.shift());c.bag=b}}
 /* Keep the shuffled order (c.bag holds song indexes) when songs are added, removed or moved. */
@@ -515,6 +532,7 @@ async function sync(){
   const j=await api('GET','/me/player/currently-playing');if(!now)return;
   const old=Date.now()-now.started>5000;
   if(!j||!j.item){if(old){now=null;renderNow();renderGrid()}return}
+  if(!now.standby&&j.item.uri!==now.uri&&Date.now()-now.started<2500)return; // stale answer from before the cue started
   if(!now.standby&&S.standby&&j.item.uri===S.standby.uri){rep('track');now=standbyNow();now.startMs=j.progress_ms||0;renderNow();renderGrid();return}
   if(!now.standby&&j.item.uri!==now.uri){const t=song(j.item);Object.assign(now,{uri:t.uri,name:t.name,artist:t.artist,art:t.art,dur:t.dur})}
   now.t0=Date.now();now.startMs=j.progress_ms||0;
