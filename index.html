@@ -185,7 +185,12 @@ code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding
 .meta b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meta small{color:var(--mute);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chipr{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap;display:flex;align-items:center}
-.srow.next .chipr{color:var(--ice);font-weight:600}
+.srow.next .chipr,.qrow.next .chipr{color:var(--ice);font-weight:600}
+.qrow{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px;gap:6px;align-items:center;border-bottom:1px solid var(--line)}
+.qrow .srow{border:0}
+.mv{height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);display:grid;place-items:center;color:inherit}
+.mv:disabled{opacity:.3}
+.srow.done{opacity:.5}
 .srow.ed{grid-template-columns:48px minmax(0,1fr) auto;row-gap:8px;padding:12px 0}
 .srow.ed .startbar,.srow.ed .acts{grid-column:1/-1}
 .startbar{display:flex;align-items:center;gap:6px}
@@ -422,6 +427,10 @@ async function startPlayback(uris,pos,meta){
  now={...meta,t0:Date.now(),started:Date.now(),startMs:body.position_ms};renderNow();renderGrid();return true;
 }
 function ensureBag(c){const n=c.songs.length;c.bag=(c.bag||[]).filter(i=>i<n);if(!c.bag.length&&n){const b=[...Array(n).keys()];for(let k=n-1;k>0;k--){const j=Math.random()*(k+1)|0;[b[k],b[j]]=[b[j],b[k]]}if(n>1&&b[0]===c.last)b.push(b.shift());c.bag=b}}
+/* Keep the shuffled order (c.bag holds song indexes) when songs are added, removed or moved. */
+function bagAdd(c,i){if(c.bag?.length)c.bag.splice(1+(Math.random()*c.bag.length|0),0,i)}
+function bagDel(c,i){c.bag=(c.bag||[]).filter(x=>x!==i).map(x=>x>i?x-1:x);if(c.last===i)c.last=null;else if(c.last>i)c.last--}
+function bagSwap(c,a,b){c.bag=(c.bag||[]).map(x=>x===a?b:x===b?a:x);if(c.last===a)c.last=b;else if(c.last===b)c.last=a}
 function peek(c){const n=c.songs.length;if(!n)return null;if(c.mode==='order')return (c.ptr||0)%n;ensureBag(c);return c.bag[0]}
 function take(c){const i=peek(c);if(c.mode==='order')c.ptr=i+1;else c.bag.shift();c.last=i;return i}
 /* Is this cue's song audibly playing right now? (Local clock, so a song that just ended counts as stopped.) */
@@ -561,8 +570,11 @@ function openCat(ci,edit){
   <button class="btn wide" data-a="view">Done</button>
   <button class="btn danger wide" data-a="delcat">Delete this cue</button>`;
  }else{
-  h=(L?`<p class="tip">${c.mode==='order'?'In order':'Shuffle'}${c.cont?' · keeps playing':''}${c.auto?` · stops after ${c.auto}s`:''}. Tap a song to play it now.</p>`+
-   c.songs.map((s,si)=>`<button class="srow${si===nx?' next':''}" data-a="play" data-i="${si}">${art(s)}<span class="meta"><b>${esc(s.name)}</b><small>${esc(s.artist)}</small></span><span class="chipr">${si===nx?'Next · ':''}${fmt(s.start)}</span></button>`).join('')
+  h=(L?`<p class="tip">${c.mode==='order'?'In order':'Shuffle'}${c.cont?' · keeps playing':''}${c.auto?` · stops after ${c.auto}s`:''}. Tap a song to play it now.${c.mode==='order'?'':' Use the arrows to change the order.'}</p>`+
+   (c.mode==='order'?c.songs.map((s,si)=>`<button class="srow${si===nx?' next':''}" data-a="play" data-i="${si}">${art(s)}<span class="meta"><b>${esc(s.name)}</b><small>${esc(s.artist)}</small></span><span class="chipr">${si===nx?'Next · ':''}${fmt(s.start)}</span></button>`).join('')
+   :`<h3>Up next <small>${c.bag.length}</small></h3>`+c.bag.map((si,k)=>{const s=c.songs[si];return `<div class="qrow${k?'':' next'}"><button class="srow" data-a="play" data-i="${si}">${art(s)}<span class="meta"><b>${esc(s.name)}</b><small>${esc(s.artist)}</small></span><span class="chipr">${k?k+1:'Next'} · ${fmt(s.start)}</span></button><button class="mv" data-a="qup" data-k="${k}" aria-label="Play ${esc(s.name)} sooner" ${k?'':'disabled'}>${I.up}</button><button class="mv" data-a="qdn" data-k="${k}" aria-label="Play ${esc(s.name)} later" ${k<c.bag.length-1?'':'disabled'}>${I.down}</button></div>`}).join('')+
+    `<button class="btn wide" data-a="reshuf">${I.refresh} Reshuffle</button>`+
+    (L>c.bag.length?`<h3>Played this round <small>${L-c.bag.length}</small></h3>`+c.songs.map((s,si)=>c.bag.includes(si)?'':`<button class="srow done" data-a="play" data-i="${si}">${art(s)}<span class="meta"><b>${esc(s.name)}</b><small>${esc(s.artist)}</small></span><span class="chipr">${fmt(s.start)}</span></button>`).join(''):''))
    :'<p class="empty">No songs in this cue yet.</p>')+`<button class="btn wide" data-a="edit">${I.edit} ${L?'Edit this cue':'Add songs'}</button>`;
  }
  sheet(c.name,h,{
@@ -570,6 +582,8 @@ function openCat(ci,edit){
    const si=+b.dataset.i,s=c.songs[si],re=()=>rerender(()=>openCat(ci,true));
    const setSt=()=>{b.closest('.srow').querySelector('.st').value=fmt(s.start,true)};
    if(a==='play'){closeSheet();return fire(ci,si)}
+   if(a==='qup'||a==='qdn'){const k=+b.dataset.k,j=a==='qup'?k-1:k+1;[c.bag[k],c.bag[j]]=[c.bag[j],c.bag[k]];save();return rerender(()=>openCat(ci,false))}
+   if(a==='reshuf'){c.bag=[];ensureBag(c);save();toast('Reshuffled '+c.name);return rerender(()=>openCat(ci,false))}
    if(a==='edit')return openCat(ci,true);
    if(a==='view')return openCat(ci,false);
    if(a==='color'){c.color=b.dataset.v;save();return re()}
@@ -579,8 +593,8 @@ function openCat(ci,edit){
    if(a==='mark'){const j=await api('GET','/me/player/currently-playing');
     if(j?.item?.uri!==s.uri)return toast('Tap Preview first, then tap Start here when the part you want hits.');
     s.start=Math.max(0,Math.round(((j.progress_ms||0)-300)/100)*100);save();setSt();return toast(`${s.name} will start at ${fmt(s.start,true)}`)}
-   if(a==='up'||a==='down'){const j=a==='up'?si-1:si+1;[c.songs[si],c.songs[j]]=[c.songs[j],c.songs[si]];c.bag=[];save();return re()}
-   if(a==='del'){c.songs.splice(si,1);c.bag=[];c.ptr=0;save();return re()}
+   if(a==='up'||a==='down'){const j=a==='up'?si-1:si+1;[c.songs[si],c.songs[j]]=[c.songs[j],c.songs[si]];bagSwap(c,si,j);save();return re()}
+   if(a==='del'){c.songs.splice(si,1);bagDel(c,si);c.ptr=0;save();return re()}
    if(a==='search')return openSearch({ci});
    if(a==='pls')return openPlaylists(ci);
    if(a==='delcat'){if(!b.dataset.armed){b.dataset.armed=1;b.textContent='Tap again to delete '+c.name;return}S.cats.splice(ci,1);save();closeSheet()}
@@ -613,7 +627,7 @@ function openSearch(tg){
    if(a==='more'){off+=10;return run()}
    if(a==='add'){
     if(tg.standby){S.standby=song(t);save();openSettings();return toast('Standby track set.')}
-    if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));c.bag=[];save()}
+    if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));bagAdd(c,c.songs.length-1);save()}
     b.textContent='Added';b.disabled=true;
    }
   }});
@@ -646,8 +660,8 @@ async function openPlaylist(ci,p){
  const id=sheet(p.name,'<p class="tip">Loading songs…</p>',{back:()=>openPlaylists(ci),on(a,b){
   const t=ts[+b.dataset.i];
   if(a==='hear')return hear(t);
-  if(a==='add'){if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));c.bag=[];save()}b.textContent='Added';b.disabled=true}
-  if(a==='all'){let k=0;for(const t of ts)if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));k++}c.bag=[];save();toast(`Added ${k} song${k===1?'':'s'} to ${c.name}`);openCat(ci,true)}
+  if(a==='add'){if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));bagAdd(c,c.songs.length-1);save()}b.textContent='Added';b.disabled=true}
+  if(a==='all'){let k=0;for(const t of ts)if(!c.songs.some(x=>x.uri===t.uri)){c.songs.push(song(t));bagAdd(c,c.songs.length-1);k++}save();toast(`Added ${k} song${k===1?'':'s'} to ${c.name}`);openCat(ci,true)}
  }});
  try{
   const prog=n=>{if(id===sheetId)$('#shBody').innerHTML=`<p class="tip">Loading songs… ${n}</p>`};
