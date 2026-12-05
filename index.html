@@ -261,6 +261,7 @@ const SCOPES='user-read-playback-state user-modify-playback-state user-read-curr
 const COLORS=['#d91e2a','#1f6fc4','#0c8a66','#6d3fd1','#d9640a','#a8740a','#c2286f','#475569'];
 const NODEV="Spotify isn't open on a speaker. Open Spotify on the phone or laptop plugged into the rink's sound, play any song for a second, then try again.";
 const noDev=()=>Object.assign(new Error(NODEV),{nodev:true});
+const asleep=()=>Object.assign(new Error(`Spotify on ${S.device?.name||'the speaker'} isn't answering. Open Spotify on it for a second, then try again.`),{nodev:true,asleep:true});
 
 const sv=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const I={
@@ -364,8 +365,9 @@ async function api(method,path,body,retry=1){
  catch{throw new Error("Can't reach Spotify. Check the phone's internet connection.")}
  if(r.status===401&&retry){tok.exp=0;return api(method,path,body,0)}
  if(r.status===429&&retry){await sleep(1500);return api(method,path,body,0)}
+ if(r.status>=502&&r.status<=504&&retry){await sleep(700);return api(method,path,body,0)}
  const txt=await r.text();let j=null;try{j=txt?JSON.parse(txt):null}catch{}
- if(!r.ok){const e=new Error(j?.error?.message?'Spotify: '+j.error.message:'Spotify error '+r.status);e.status=r.status;e.reason=j?.error?.reason;throw e}
+ if(!r.ok){const e=new Error(r.status>=500?`Spotify isn't answering right now (error ${r.status}). Try again in a moment.`:j?.error?.message?'Spotify: '+j.error.message:'Spotify error '+r.status);e.status=r.status;e.reason=j?.error?.reason;throw e}
  return j;
 }
 
@@ -406,9 +408,10 @@ async function startPlayback(uris,pos,meta){
  const body={uris,position_ms:Math.max(0,Math.round(pos||0))};
  try{await api('PUT','/me/player/play'+dq('?'),body)}
  catch(e){
-  if(e.status!==404&&e.reason!=='NO_ACTIVE_DEVICE')throw e;
+  if(e.status!==404&&e.reason!=='NO_ACTIVE_DEVICE'&&!(e.status>=500))throw e;
   if(!(await recoverDevice()))throw noDev();
-  await api('PUT','/me/player/play'+dq('?'),body);
+  try{await api('PUT','/me/player/play'+dq('?'),body)}
+  catch(e2){if(e2.status===404||e2.status>=500)throw asleep();throw e2}
  }
  if(savedVol!=null){const v=savedVol;savedVol=null;api('PUT',`/me/player/volume?volume_percent=${v}`+dq('&')).catch(()=>{})}
  now={...meta,t0:Date.now(),started:Date.now(),startMs:body.position_ms};renderNow();renderGrid();return true;
@@ -429,12 +432,12 @@ async function fire(ci,si){
  const s=c.songs[i],n=c.songs.length;let uris=[s.uri];
  if(c.cont){const bag=c.bag||[];const rest=c.mode==='order'?[...Array(n-1).keys()].map(k=>(i+1+k)%n):[...bag,...[...Array(n).keys()].filter(k=>k!==i&&!bag.includes(k))];uris=uris.concat(rest.map(k=>c.songs[k].uri)).slice(0,50)}
  try{if(await startPlayback(uris,s.start,{catId:c.id,cat:c.name,color:c.color,uri:s.uri,name:s.name,artist:s.artist,art:s.art,dur:s.dur})&&c.auto>0)autoT=setTimeout(()=>stop(),c.auto*1000)}
- catch(e){if(e.nodev)noSpotify(c.name,()=>fire(ci,i));else toast(e.message)}
+ catch(e){if(e.nodev)noSpotify(c.name,()=>fire(ci,i),e.asleep&&S.device?.name);else toast(e.message)}
 }
 /* No Spotify device: offer to open the app, then play the cue once a device shows up. */
 let pend=null;
-function noSpotify(label,retry){
- const id=sheet("Spotify isn't open",`<p class="tip">Rink DJ plays music through the Spotify app, and Spotify isn't running on any speaker right now.</p>
+function noSpotify(label,retry,devName){
+ const id=sheet(devName?"Spotify isn't answering":"Spotify isn't open",`<p class="tip">${devName?`Spotify on ${esc(devName)} didn't respond. Phones put Spotify to sleep when it sits paused in the background.`:"Rink DJ plays music through the Spotify app, and Spotify isn't running on any speaker right now."}</p>
  <a class="btn primary wide" href="spotify:">Open Spotify</a>
  <p class="tip" id="nsStat">Open Spotify on this phone, or on the laptop plugged into the rink's sound. When you come back here, ${esc(label)} starts by itself.</p>
  <button class="btn wide" data-a="retry">${I.refresh} Try again</button>`,{on(a){if(a==='retry')return wakeRetry(true)}});
